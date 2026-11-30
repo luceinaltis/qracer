@@ -17,7 +17,7 @@ from pathlib import Path
 
 import duckdb
 
-from qracer.memory.fact_models import Finding, PersistedThesis, ThesisStatus
+from qracer.memory.fact_models import Finding, PersistedThesis, SessionDigest, ThesisStatus
 from qracer.models.base import TradeThesis
 
 logger = logging.getLogger(__name__)
@@ -58,6 +58,16 @@ CREATE TABLE IF NOT EXISTS findings (
 );
 
 CREATE INDEX IF NOT EXISTS idx_findings_entity ON findings(entity);
+
+CREATE TABLE IF NOT EXISTS session_digests (
+    session_id       VARCHAR PRIMARY KEY,
+    tickers_discussed VARCHAR[] NOT NULL,
+    intent_types_used VARCHAR[] NOT NULL,
+    thesis_ids       INTEGER[] NOT NULL,
+    key_conclusions  VARCHAR NOT NULL,
+    turn_count       INTEGER NOT NULL,
+    created_at       TIMESTAMP NOT NULL
+);
 """
 
 
@@ -320,6 +330,55 @@ class FactStore:
                 session_id=row[5],
                 event_date=row[6],
                 created_at=row[7],
+            )
+            for row in rows
+        ]
+
+    # ------------------------------------------------------------------
+    # Session Digest CRUD
+    # ------------------------------------------------------------------
+
+    def save_digest(self, digest: SessionDigest) -> None:
+        """Persist a SessionDigest, replacing any prior digest for the same session."""
+        self._conn.execute(
+            """
+            INSERT OR REPLACE INTO session_digests (
+                session_id, tickers_discussed, intent_types_used,
+                thesis_ids, key_conclusions, turn_count, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                digest.session_id,
+                digest.tickers_discussed,
+                digest.intent_types_used,
+                digest.thesis_ids,
+                digest.key_conclusions,
+                digest.turn_count,
+                digest.created_at,
+            ],
+        )
+
+    def get_sessions_for_ticker(self, ticker: str) -> list[SessionDigest]:
+        """Return session digests that discussed *ticker*, most recent first."""
+        rows = self._conn.execute(
+            """
+            SELECT session_id, tickers_discussed, intent_types_used,
+                   thesis_ids, key_conclusions, turn_count, created_at
+            FROM session_digests
+            WHERE list_contains(tickers_discussed, ?)
+            ORDER BY created_at DESC
+            """,
+            [ticker],
+        ).fetchall()
+        return [
+            SessionDigest(
+                session_id=row[0],
+                tickers_discussed=row[1],
+                intent_types_used=row[2],
+                thesis_ids=row[3],
+                key_conclusions=row[4],
+                turn_count=row[5],
+                created_at=row[6],
             )
             for row in rows
         ]

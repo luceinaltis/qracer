@@ -42,6 +42,7 @@ from qracer.conversation.report_exporter import ReportExporter
 from qracer.conversation.synthesizer import ComparisonSynthesizer, ResponseSynthesizer
 from qracer.data.registry import DataRegistry
 from qracer.llm.registry import LLMRegistry
+from qracer.memory.fact_models import SessionDigest
 from qracer.memory.fact_store import FactStore
 from qracer.memory.finding_extractor import extract_findings
 from qracer.memory.memory_searcher import MemorySearcher
@@ -135,6 +136,8 @@ class ConversationEngine:
         self._turn_counter = 0
         self._last_response: EngineResponse | None = None
         self._config_version = 0
+        self._tickers_discussed: list[str] = []
+        self._intent_types_used: list[str] = []
 
     def _load_initial_context(self) -> ConversationContext:
         """Load, decay, and enrich the persisted context with open theses."""
@@ -270,8 +273,35 @@ class ConversationEngine:
                 result.turn_count,
                 result.output_tokens,
             )
+            self._persist_digest(result)
         except Exception:
             logger.warning("Session compaction failed", exc_info=True)
+
+    def _persist_digest(self, compaction: object) -> None:
+        """Write a SessionDigest to the fact store after compaction."""
+        if self._fact_store is None:
+            return
+        thesis_ids: list[int] = []
+        try:
+            open_theses = self._fact_store.get_open_theses()
+            thesis_ids = [t.id for t in open_theses if t.session_id == self._session_id]
+        except Exception:
+            logger.warning("Failed to collect thesis IDs for digest", exc_info=True)
+        turn_count = getattr(compaction, "turn_count", self._turn_counter)
+        key_conclusions = getattr(compaction, "summary", "")
+        digest = SessionDigest(
+            session_id=self._session_id,
+            tickers_discussed=list(self._tickers_discussed),
+            intent_types_used=list(self._intent_types_used),
+            thesis_ids=thesis_ids,
+            key_conclusions=key_conclusions,
+            turn_count=turn_count,
+        )
+        try:
+            self._fact_store.save_digest(digest)
+            logger.info("SessionDigest persisted for session %s", self._session_id)
+        except Exception:
+            logger.warning("Failed to persist SessionDigest", exc_info=True)
 
     async def query(self, user_input: str) -> EngineResponse:
         """Process a user query through the full pipeline."""
@@ -351,6 +381,13 @@ class ConversationEngine:
             intent.tickers,
             intent.tools,
         )
+
+        # 1d. Accumulate tickers and intent types for SessionDigest.
+        for t in intent.tickers:
+            if t not in self._tickers_discussed:
+                self._tickers_discussed.append(t)
+        if intent.intent_type.value not in self._intent_types_used:
+            self._intent_types_used.append(intent.intent_type.value)
 
         # 2. Route to the appropriate handler.
         if intent.intent_type == IntentType.PORTFOLIO_CHECK:

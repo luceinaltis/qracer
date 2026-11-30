@@ -1106,3 +1106,157 @@ class TestPersistentContext:
             response = await engine.query("Macro question")
 
         assert response.text  # no crash, no context written
+
+
+# ---------------------------------------------------------------------------
+# SessionDigest persistence on compaction
+# ---------------------------------------------------------------------------
+
+
+class TestSessionDigestPersistence:
+    async def test_digest_written_on_compaction(self, tmp_path) -> None:
+        """When compaction runs with a fact_store, a SessionDigest should be persisted."""
+        from qracer.memory.fact_store import FactStore
+        from qracer.memory.session_compactor import CompactionResult
+        from qracer.memory.session_logger import SessionLogger, TurnRecord
+
+        session_logger = SessionLogger(tmp_path / "sessions" / "sess_abc.jsonl")
+        for i in range(1, 4):
+            session_logger.append(TurnRecord(turn=i, role="user", content=f"query {i}"))
+            session_logger.append(TurnRecord(turn=i, role="assistant", content=f"answer {i}"))
+
+        fact_store = FactStore()
+        summaries_dir = tmp_path / "summaries"
+
+        intent_resp = json.dumps({"intent": "event_analysis", "tickers": ["AAPL"]})
+        llm = _mock_llm_registry(
+            {
+                Role.RESEARCHER: intent_resp,
+                Role.STRATEGIST: "Response",
+            }
+        )
+        engine = ConversationEngine(
+            llm,
+            DataRegistry(),
+            session_logger=session_logger,
+            summaries_dir=summaries_dir,
+            fact_store=fact_store,
+        )
+
+        # Simulate a query to populate tickers/intents tracking.
+        with patch("qracer.conversation.handlers.invoke_tools") as mock_invoke:
+            mock_invoke.return_value = [_ok_result("price_event")]
+            await engine.query("Analyze AAPL")
+
+        # Stub compactor for deterministic behavior.
+        engine._compactor.needs_compaction = lambda _: True  # type: ignore[union-attr]
+
+        async def fake_compact_and_save(sl, out_dir):  # type: ignore[no-untyped-def]
+            out_dir.mkdir(parents=True, exist_ok=True)
+            md_path = out_dir / (sl.path.stem + ".md")
+            md_path.write_text("# Summary\n\nAAPL analysis", encoding="utf-8")
+            return CompactionResult(
+                summary="# Summary\n\nAAPL analysis",
+                turn_count=8,
+                input_tokens=100,
+                output_tokens=20,
+                cost=0.0,
+            )
+
+        engine._compactor.compact_and_save = fake_compact_and_save  # type: ignore[union-attr,method-assign]
+
+        await engine._maybe_compact()
+
+        sessions = fact_store.get_sessions_for_ticker("AAPL")
+        assert len(sessions) == 1
+        d = sessions[0]
+        assert d.session_id == "sess_abc"
+        assert "AAPL" in d.tickers_discussed
+        assert "event_analysis" in d.intent_types_used
+        assert d.turn_count == 8
+        assert "AAPL analysis" in d.key_conclusions
+
+        fact_store.close()
+
+    async def test_tickers_accumulated_across_queries(self, tmp_path) -> None:
+        """Multiple queries should accumulate unique tickers in the digest."""
+        from qracer.memory.fact_store import FactStore
+        from qracer.memory.session_compactor import CompactionResult
+        from qracer.memory.session_logger import SessionLogger
+
+        session_logger = SessionLogger(tmp_path / "sessions" / "sess_multi.jsonl")
+        fact_store = FactStore()
+
+        intents = [
+            json.dumps({"intent": "event_analysis", "tickers": ["AAPL"]}),
+            json.dumps({"intent": "price_check", "tickers": ["TSLA"]}),
+        ]
+        llm = _mock_llm_registry(
+            {
+                Role.RESEARCHER: intents,
+                Role.STRATEGIST: ["R1", "R2"],
+            }
+        )
+        engine = ConversationEngine(
+            llm,
+            DataRegistry(),
+            session_logger=session_logger,
+            summaries_dir=tmp_path / "summaries",
+            fact_store=fact_store,
+        )
+
+        with patch("qracer.conversation.handlers.invoke_tools") as mock_invoke:
+            mock_invoke.return_value = [_ok_result("price_event")]
+            await engine.query("Analyze AAPL")
+            await engine.query("TSLA price")
+
+        assert set(engine._tickers_discussed) == {"AAPL", "TSLA"}
+        assert set(engine._intent_types_used) == {"event_analysis", "price_check"}
+
+        # Trigger compaction.
+        engine._compactor.needs_compaction = lambda _: True  # type: ignore[union-attr]
+
+        async def fake_compact_and_save(sl, out_dir):  # type: ignore[no-untyped-def]
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / (sl.path.stem + ".md")).write_text("summary", encoding="utf-8")
+            return CompactionResult(
+                summary="summary", turn_count=4, input_tokens=50, output_tokens=10, cost=0.0
+            )
+
+        engine._compactor.compact_and_save = fake_compact_and_save  # type: ignore[union-attr,method-assign]
+
+        await engine._maybe_compact()
+
+        sessions = fact_store.get_sessions_for_ticker("AAPL")
+        assert len(sessions) == 1
+        assert "TSLA" in sessions[0].tickers_discussed
+
+        tsla_sessions = fact_store.get_sessions_for_ticker("TSLA")
+        assert len(tsla_sessions) == 1
+
+        fact_store.close()
+
+    async def test_no_digest_without_fact_store(self, tmp_path) -> None:
+        """Engine without a fact_store should not crash during compaction."""
+        from qracer.memory.session_compactor import CompactionResult
+        from qracer.memory.session_logger import SessionLogger, TurnRecord
+
+        session_logger = SessionLogger(tmp_path / "sessions" / "sess_nofs.jsonl")
+        session_logger.append(TurnRecord(turn=1, role="user", content="hi"))
+
+        llm = _mock_llm_registry({Role.RESEARCHER: "", Role.ANALYST: "", Role.STRATEGIST: ""})
+        engine = ConversationEngine(
+            llm, DataRegistry(), session_logger=session_logger, summaries_dir=tmp_path / "sums"
+        )
+        engine._compactor.needs_compaction = lambda _: True  # type: ignore[union-attr]
+
+        async def fake_compact_and_save(sl, out_dir):  # type: ignore[no-untyped-def]
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / (sl.path.stem + ".md")).write_text("x", encoding="utf-8")
+            return CompactionResult(
+                summary="x", turn_count=1, input_tokens=1, output_tokens=1, cost=0.0
+            )
+
+        engine._compactor.compact_and_save = fake_compact_and_save  # type: ignore[union-attr,method-assign]
+
+        await engine._maybe_compact()  # Should not crash
