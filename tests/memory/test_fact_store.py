@@ -275,6 +275,140 @@ class TestFindingCRUD:
 
 
 # ---------------------------------------------------------------------------
+# Session Digest CRUD
+# ---------------------------------------------------------------------------
+
+
+class TestSessionDigestCRUD:
+    def test_save_and_get_digest(self, fact_store: FactStore) -> None:
+        from qracer.memory.fact_models import SessionDigest
+
+        digest = SessionDigest(
+            session_id="sess_001",
+            tickers_discussed=["AAPL", "TSLA"],
+            intent_types_used=["event_analysis", "price_check"],
+            thesis_ids=[1, 2],
+            key_conclusions="Discussed AAPL earnings and TSLA delivery numbers",
+            turn_count=12,
+        )
+        fact_store.save_digest(digest)
+
+        sessions = fact_store.get_sessions_for_ticker("AAPL")
+        assert len(sessions) == 1
+        s = sessions[0]
+        assert s.session_id == "sess_001"
+        assert s.tickers_discussed == ["AAPL", "TSLA"]
+        assert s.intent_types_used == ["event_analysis", "price_check"]
+        assert s.thesis_ids == [1, 2]
+        assert s.key_conclusions == "Discussed AAPL earnings and TSLA delivery numbers"
+        assert s.turn_count == 12
+
+    def test_get_sessions_for_ticker_filters(self, fact_store: FactStore) -> None:
+        from qracer.memory.fact_models import SessionDigest
+
+        fact_store.save_digest(
+            SessionDigest(
+                session_id="s1",
+                tickers_discussed=["AAPL", "MSFT"],
+                intent_types_used=["event_analysis"],
+                thesis_ids=[],
+                key_conclusions="c1",
+                turn_count=4,
+            )
+        )
+        fact_store.save_digest(
+            SessionDigest(
+                session_id="s2",
+                tickers_discussed=["TSLA"],
+                intent_types_used=["deep_dive"],
+                thesis_ids=[],
+                key_conclusions="c2",
+                turn_count=6,
+            )
+        )
+        fact_store.save_digest(
+            SessionDigest(
+                session_id="s3",
+                tickers_discussed=["AAPL"],
+                intent_types_used=["price_check"],
+                thesis_ids=[],
+                key_conclusions="c3",
+                turn_count=2,
+            )
+        )
+
+        aapl_sessions = fact_store.get_sessions_for_ticker("AAPL")
+        assert len(aapl_sessions) == 2
+        assert {s.session_id for s in aapl_sessions} == {"s1", "s3"}
+
+        tsla_sessions = fact_store.get_sessions_for_ticker("TSLA")
+        assert len(tsla_sessions) == 1
+        assert tsla_sessions[0].session_id == "s2"
+
+        nvda_sessions = fact_store.get_sessions_for_ticker("NVDA")
+        assert nvda_sessions == []
+
+    def test_save_digest_replaces_existing(self, fact_store: FactStore) -> None:
+        from qracer.memory.fact_models import SessionDigest
+
+        fact_store.save_digest(
+            SessionDigest(
+                session_id="s1",
+                tickers_discussed=["AAPL"],
+                intent_types_used=["price_check"],
+                thesis_ids=[],
+                key_conclusions="v1",
+                turn_count=2,
+            )
+        )
+        fact_store.save_digest(
+            SessionDigest(
+                session_id="s1",
+                tickers_discussed=["AAPL", "MSFT"],
+                intent_types_used=["price_check", "deep_dive"],
+                thesis_ids=[1],
+                key_conclusions="v2",
+                turn_count=8,
+            )
+        )
+
+        sessions = fact_store.get_sessions_for_ticker("AAPL")
+        assert len(sessions) == 1
+        assert sessions[0].key_conclusions == "v2"
+        assert sessions[0].turn_count == 8
+        assert sessions[0].tickers_discussed == ["AAPL", "MSFT"]
+
+    def test_get_sessions_ordered_by_created_at_desc(self, fact_store: FactStore) -> None:
+        from qracer.memory.fact_models import SessionDigest
+
+        fact_store.save_digest(
+            SessionDigest(
+                session_id="old",
+                tickers_discussed=["AAPL"],
+                intent_types_used=["price_check"],
+                thesis_ids=[],
+                key_conclusions="old session",
+                turn_count=2,
+                created_at=datetime(2026, 1, 1),
+            )
+        )
+        fact_store.save_digest(
+            SessionDigest(
+                session_id="new",
+                tickers_discussed=["AAPL"],
+                intent_types_used=["deep_dive"],
+                thesis_ids=[],
+                key_conclusions="new session",
+                turn_count=10,
+                created_at=datetime(2026, 6, 1),
+            )
+        )
+
+        sessions = fact_store.get_sessions_for_ticker("AAPL")
+        assert [s.session_id for s in sessions] == ["new", "old"]
+
+
+# ---------------------------------------------------------------------------
 # Context manager
 # ---------------------------------------------------------------------------
 
