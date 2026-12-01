@@ -109,6 +109,7 @@ async def _repl_loop(
     sessions_dir: Path | None = None,
     current_session: Path | None = None,
     fact_store: object | None = None,
+    autonomous_alert_store: object | None = None,
     agent_store: object | None = None,
     agent_provider: object | None = None,
     briefing_composer: object | None = None,
@@ -141,6 +142,7 @@ async def _repl_loop(
                 sessions_dir,
                 current_session=current_session,
                 fact_store=fact_store,  # type: ignore[arg-type]
+                autonomous_alert_store=autonomous_alert_store,  # type: ignore[arg-type]
             )
         except Exception:
             logger.debug("Session briefing generation failed", exc_info=True)

@@ -12,11 +12,13 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from qracer.data.providers import NewsProvider, PriceProvider
 from qracer.data.registry import DataRegistry
 from qracer.monitors.base import PollingMonitor
+from qracer.storage.json_store import JsonListStore
 from qracer.watchlist import Watchlist
 
 logger = logging.getLogger(__name__)
@@ -227,3 +229,70 @@ class AutonomousMonitor(PollingMonitor):
     def _set_cooldown(self, ticker: str) -> None:
         """Record the current time as the last alert for *ticker*."""
         self._cooldowns[ticker] = time.monotonic()
+
+
+MAX_STORED_ALERTS = 500
+
+
+class AutonomousAlertStore(JsonListStore[AutonomousAlert]):
+    """File-backed persistence for autonomous alerts.
+
+    Bounded at :data:`MAX_STORED_ALERTS` entries (oldest evicted first).
+    Tolerant of missing, empty and partially-malformed files.
+    """
+
+    _label = "autonomous alerts"
+
+    def _serialize(self, item: AutonomousAlert) -> dict[str, Any]:
+        return {
+            "ticker": item.ticker,
+            "trigger_type": item.trigger_type.value,
+            "summary": item.summary,
+            "severity": item.severity.value,
+            "data": dict(item.data),
+            "created_at": item.created_at,
+        }
+
+    def _deserialize(self, data: dict[str, Any]) -> AutonomousAlert:
+        return AutonomousAlert(
+            ticker=data["ticker"],
+            trigger_type=TriggerType(data["trigger_type"]),
+            summary=data["summary"],
+            severity=Severity(data["severity"]),
+            data=data.get("data", {}),
+            created_at=data.get("created_at", ""),
+        )
+
+    @property
+    def alerts(self) -> list[AutonomousAlert]:
+        self._maybe_reload()
+        return list(self._items)
+
+    def save(self, alert: AutonomousAlert) -> None:
+        """Persist a single alert, evicting the oldest if at capacity."""
+        self._maybe_reload()
+        self._items.append(alert)
+        if len(self._items) > MAX_STORED_ALERTS:
+            self._items = self._items[-MAX_STORED_ALERTS:]
+        self._save()
+
+    def get_since(self, since: datetime) -> list[AutonomousAlert]:
+        """Return alerts created after *since*, newest first."""
+        self._maybe_reload()
+        result: list[AutonomousAlert] = []
+        for alert in self._items:
+            try:
+                dt = datetime.fromisoformat(alert.created_at)
+            except (ValueError, TypeError):
+                continue
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            if dt > since:
+                result.append(alert)
+        result.sort(key=lambda a: a.created_at, reverse=True)
+        return result
+
+    def clear(self) -> None:
+        """Remove all stored alerts."""
+        self._items.clear()
+        self._save()

@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from qracer.alerts import Alert, AlertStore
 from qracer.conversation.intent import Intent, IntentType
@@ -18,6 +19,9 @@ from qracer.memory.fact_store import FactStore
 from qracer.models import ToolResult
 from qracer.risk.models import PortfolioSnapshot
 from qracer.tasks import TaskStore
+
+if TYPE_CHECKING:
+    from qracer.autonomous import AutonomousAlertStore
 from qracer.watchlist import Watchlist
 
 logger = logging.getLogger(__name__)
@@ -216,6 +220,7 @@ async def generate_briefing(
     sessions_dir: Path,
     current_session: Path | None = None,
     fact_store: FactStore | None = None,
+    autonomous_alert_store: "AutonomousAlertStore | None" = None,
 ) -> str | None:
     """Generate a session-start briefing.
 
@@ -259,6 +264,17 @@ async def generate_briefing(
         lines.extend(triggered_lines)
         lines.append("")
         has_content = True
+
+    # Overnight autonomous findings
+    if autonomous_alert_store is not None:
+        auto_entries, auto_total = _briefing_autonomous_lines(
+            autonomous_alert_store, since=last_session
+        )
+        if auto_entries:
+            lines.append(f"Overnight Autonomous Findings ({auto_total}):")
+            lines.extend(auto_entries)
+            lines.append("")
+            has_content = True
 
     # Pending tasks
     task_lines, pending_count = _briefing_task_lines(task_store)
@@ -390,6 +406,26 @@ def _briefing_alert_lines(alert_store: AlertStore, since: datetime) -> list[str]
         f"  - {alert.describe()} (at {dt.astimezone().strftime('%Y-%m-%d %H:%M')})"
         for dt, alert in triggered
     ]
+
+
+def _briefing_autonomous_lines(
+    store: "AutonomousAlertStore", since: datetime
+) -> tuple[list[str], int]:
+    """Return ``(formatted_lines, total_count)`` for autonomous alerts after *since*.
+
+    Returns ``([], 0)`` when there are no matching alerts.
+    """
+    alerts = store.get_since(since)
+    if not alerts:
+        return [], 0
+    total = len(alerts)
+    lines: list[str] = []
+    for alert in alerts[:10]:
+        sev = alert.severity.value.upper()
+        lines.append(f"  [{sev}] {alert.summary}")
+    if total > 10:
+        lines.append(f"  ... and {total - 10} more")
+    return lines, total
 
 
 def _briefing_task_lines(task_store: TaskStore) -> tuple[list[str], int]:
