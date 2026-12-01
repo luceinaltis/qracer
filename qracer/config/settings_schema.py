@@ -95,6 +95,14 @@ APP_SETTINGS: tuple[Setting, ...] = (
     Setting("staleness_hours", "config", "Staleness hours", "Analysis", "int"),
     # -- Autonomous monitoring --
     Setting("autonomous_enabled", "config", "Autonomous monitoring", "Autonomous", "bool"),
+    Setting(
+        "autonomous_check_interval_seconds",
+        "config",
+        "Check interval (sec)",
+        "Autonomous",
+        "int",
+        help="Seconds between autonomous market scans.",
+    ),
     Setting("price_move_threshold_pct", "config", "Price-move alert %", "Autonomous", "float"),
     Setting("alert_cooldown_minutes", "config", "Alert cooldown (min)", "Autonomous", "int"),
     # -- Daily briefing --

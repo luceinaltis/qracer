@@ -14,7 +14,7 @@ from typing import Any
 
 from qracer.agent_monitor import AgentMonitor
 from qracer.alert_monitor import AlertMonitor
-from qracer.autonomous import AutonomousMonitor
+from qracer.autonomous import AutonomousAlertStore, AutonomousMonitor
 from qracer.briefing import BriefingScheduler
 from qracer.data.providers import StreamingProvider
 from qracer.notifications.bot_commands import BotCommandHandler
@@ -46,6 +46,7 @@ class Server:
         notifications: NotificationRegistry | None = None,
         *,
         autonomous_monitor: AutonomousMonitor | None = None,
+        autonomous_alert_store: AutonomousAlertStore | None = None,
         agent_monitor: AgentMonitor | None = None,
         briefing_scheduler: "BriefingScheduler | None" = None,
         telegram_poller: TelegramBotPoller | None = None,
@@ -55,6 +56,7 @@ class Server:
         self._alert_monitor = alert_monitor
         self._task_executor = task_executor
         self._autonomous_monitor = autonomous_monitor
+        self._autonomous_alert_store = autonomous_alert_store
         self._agent_monitor = agent_monitor
         self._briefing_scheduler = briefing_scheduler
         self._notifications = notifications or NotificationRegistry()
@@ -197,6 +199,11 @@ class Server:
 
     async def _handle_autonomous_results(self, auto_alerts: list) -> None:
         for alert in auto_alerts:
+            if self._autonomous_alert_store is not None:
+                try:
+                    self._autonomous_alert_store.save(alert)
+                except Exception:
+                    logger.debug("Failed to persist autonomous alert", exc_info=True)
             logger.info("Autonomous alert: %s", alert.summary)
             await self._notify(
                 NotificationCategory.AUTONOMOUS_MODE,

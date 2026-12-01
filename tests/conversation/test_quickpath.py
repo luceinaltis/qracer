@@ -8,6 +8,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from qracer.alerts import AlertCondition, AlertStore
+from qracer.autonomous import (
+    AutonomousAlert,
+    AutonomousAlertStore,
+    Severity,
+    TriggerType,
+)
 from qracer.conversation.intent import Intent, IntentType
 from qracer.conversation.quickpath import format_quickpath, generate_briefing
 from qracer.data.providers import PriceProvider
@@ -374,3 +380,111 @@ class TestGenerateBriefing:
         assert result is not None
         assert "Pending Tasks (7)" in result
         assert "and 2 more" in result
+
+    async def test_includes_autonomous_findings(self, tmp_path: Path) -> None:
+        sessions_dir = tmp_path / "sessions"
+        _make_previous_session(sessions_dir)
+        watchlist = Watchlist(tmp_path / "watchlist.json")
+        registry = _make_price_registry({})
+        alert_store = AlertStore(tmp_path / "alerts.json")
+        task_store = TaskStore(tmp_path / "tasks.json")
+        auto_store = AutonomousAlertStore(tmp_path / "auto.json")
+        auto_store.save(
+            AutonomousAlert(
+                ticker="AAPL",
+                trigger_type=TriggerType.PRICE_MOVE,
+                summary="AAPL moved up 5.0% ($200.00 → $210.00)",
+                severity=Severity.CRITICAL,
+            )
+        )
+
+        result = await generate_briefing(
+            watchlist,
+            registry,
+            alert_store,
+            task_store,
+            sessions_dir,
+            autonomous_alert_store=auto_store,
+        )
+        assert result is not None
+        assert "Overnight Autonomous Findings (1)" in result
+        assert "[CRITICAL] AAPL moved up 5.0%" in result
+
+    async def test_autonomous_section_omitted_when_empty(self, tmp_path: Path) -> None:
+        sessions_dir = tmp_path / "sessions"
+        _make_previous_session(sessions_dir)
+        watchlist = Watchlist(tmp_path / "watchlist.json")
+        watchlist.add("AAPL")
+        registry = _make_price_registry({"AAPL": 100.0})
+        alert_store = AlertStore(tmp_path / "alerts.json")
+        task_store = TaskStore(tmp_path / "tasks.json")
+        auto_store = AutonomousAlertStore(tmp_path / "auto.json")
+
+        result = await generate_briefing(
+            watchlist,
+            registry,
+            alert_store,
+            task_store,
+            sessions_dir,
+            autonomous_alert_store=auto_store,
+        )
+        assert result is not None
+        assert "Autonomous" not in result
+
+    async def test_autonomous_filters_stale_alerts(self, tmp_path: Path) -> None:
+        sessions_dir = tmp_path / "sessions"
+        _make_previous_session(sessions_dir)
+        watchlist = Watchlist(tmp_path / "watchlist.json")
+        registry = _make_price_registry({})
+        alert_store = AlertStore(tmp_path / "alerts.json")
+        task_store = TaskStore(tmp_path / "tasks.json")
+        auto_store = AutonomousAlertStore(tmp_path / "auto.json")
+        auto_store.save(
+            AutonomousAlert(
+                ticker="OLD",
+                trigger_type=TriggerType.PRICE_MOVE,
+                summary="Old alert",
+                severity=Severity.INFO,
+                created_at=(datetime.now(timezone.utc) - timedelta(days=2)).isoformat(),
+            )
+        )
+
+        result = await generate_briefing(
+            watchlist,
+            registry,
+            alert_store,
+            task_store,
+            sessions_dir,
+            autonomous_alert_store=auto_store,
+        )
+        assert result is None
+
+    async def test_autonomous_truncates_at_ten(self, tmp_path: Path) -> None:
+        sessions_dir = tmp_path / "sessions"
+        _make_previous_session(sessions_dir)
+        watchlist = Watchlist(tmp_path / "watchlist.json")
+        registry = _make_price_registry({})
+        alert_store = AlertStore(tmp_path / "alerts.json")
+        task_store = TaskStore(tmp_path / "tasks.json")
+        auto_store = AutonomousAlertStore(tmp_path / "auto.json")
+        for i in range(15):
+            auto_store.save(
+                AutonomousAlert(
+                    ticker=f"T{i}",
+                    trigger_type=TriggerType.PRICE_MOVE,
+                    summary=f"T{i} moved",
+                    severity=Severity.WARNING,
+                )
+            )
+
+        result = await generate_briefing(
+            watchlist,
+            registry,
+            alert_store,
+            task_store,
+            sessions_dir,
+            autonomous_alert_store=auto_store,
+        )
+        assert result is not None
+        assert "Overnight Autonomous Findings (15)" in result
+        assert "and 5 more" in result

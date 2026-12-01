@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
@@ -10,6 +10,7 @@ import pytest
 
 from qracer.autonomous import (
     AutonomousAlert,
+    AutonomousAlertStore,
     AutonomousMonitor,
     Severity,
     TriggerType,
@@ -442,3 +443,125 @@ class TestAutonomousAlert:
         assert alert.severity == Severity.CRITICAL
         assert alert.data["pct_change"] == 5.0
         assert alert.created_at  # has a timestamp
+
+
+# ---------------------------------------------------------------------------
+# AutonomousAlertStore
+# ---------------------------------------------------------------------------
+
+
+def _make_alert(
+    ticker: str = "AAPL",
+    trigger_type: TriggerType = TriggerType.PRICE_MOVE,
+    summary: str = "AAPL moved up 5.0% ($200.00 → $210.00)",
+    severity: Severity = Severity.CRITICAL,
+    created_at: str | None = None,
+) -> AutonomousAlert:
+    return AutonomousAlert(
+        ticker=ticker,
+        trigger_type=trigger_type,
+        summary=summary,
+        severity=severity,
+        data={"pct_change": 5.0},
+        created_at=created_at or datetime.now(timezone.utc).isoformat(),
+    )
+
+
+class TestAutonomousAlertStore:
+    def test_save_and_roundtrip(self, tmp_path) -> None:
+        store = AutonomousAlertStore(tmp_path / "auto.json")
+        alert = _make_alert()
+        store.save(alert)
+        assert len(store) == 1
+
+        reloaded = AutonomousAlertStore(tmp_path / "auto.json")
+        assert len(reloaded) == 1
+        assert reloaded.alerts[0].ticker == "AAPL"
+        assert reloaded.alerts[0].trigger_type == TriggerType.PRICE_MOVE
+        assert reloaded.alerts[0].severity == Severity.CRITICAL
+
+    def test_get_since_filters_by_timestamp(self, tmp_path) -> None:
+        store = AutonomousAlertStore(tmp_path / "auto.json")
+        old = _make_alert(
+            ticker="OLD",
+            created_at=(datetime.now(timezone.utc) - timedelta(hours=5)).isoformat(),
+        )
+        recent = _make_alert(
+            ticker="NEW",
+            created_at=datetime.now(timezone.utc).isoformat(),
+        )
+        store.save(old)
+        store.save(recent)
+
+        since = datetime.now(timezone.utc) - timedelta(hours=1)
+        result = store.get_since(since)
+        assert len(result) == 1
+        assert result[0].ticker == "NEW"
+
+    def test_get_since_newest_first(self, tmp_path) -> None:
+        store = AutonomousAlertStore(tmp_path / "auto.json")
+        for i in range(3):
+            store.save(
+                _make_alert(
+                    ticker=f"T{i}",
+                    created_at=(datetime.now(timezone.utc) - timedelta(minutes=i)).isoformat(),
+                )
+            )
+        since = datetime.now(timezone.utc) - timedelta(hours=1)
+        result = store.get_since(since)
+        assert [a.ticker for a in result] == ["T0", "T1", "T2"]
+
+    def test_malformed_created_at_skipped(self, tmp_path) -> None:
+        store = AutonomousAlertStore(tmp_path / "auto.json")
+        store.save(_make_alert(created_at="not-a-date"))
+        store.save(_make_alert(ticker="OK"))
+
+        since = datetime.now(timezone.utc) - timedelta(hours=1)
+        result = store.get_since(since)
+        assert len(result) == 1
+        assert result[0].ticker == "OK"
+
+    def test_cap_evicts_oldest(self, tmp_path) -> None:
+        from qracer.autonomous import MAX_STORED_ALERTS
+
+        store = AutonomousAlertStore(tmp_path / "auto.json")
+        for i in range(MAX_STORED_ALERTS + 10):
+            store.save(_make_alert(ticker=f"T{i}"))
+        assert len(store) == MAX_STORED_ALERTS
+        assert store.alerts[0].ticker == "T10"
+
+    def test_clear_persisted(self, tmp_path) -> None:
+        store = AutonomousAlertStore(tmp_path / "auto.json")
+        store.save(_make_alert())
+        store.clear()
+        assert len(store) == 0
+        reloaded = AutonomousAlertStore(tmp_path / "auto.json")
+        assert len(reloaded) == 0
+
+    def test_missing_file_ok(self, tmp_path) -> None:
+        store = AutonomousAlertStore(tmp_path / "nonexistent.json")
+        assert len(store) == 0
+        assert store.alerts == []
+
+    def test_malformed_json_tolerated(self, tmp_path) -> None:
+        path = tmp_path / "auto.json"
+        path.write_text("not json at all", encoding="utf-8")
+        store = AutonomousAlertStore(path)
+        assert len(store) == 0
+
+    def test_non_dict_entries_skipped(self, tmp_path) -> None:
+        import json
+
+        path = tmp_path / "auto.json"
+        good = {
+            "ticker": "AAPL",
+            "trigger_type": "price_move",
+            "summary": "test",
+            "severity": "info",
+            "data": {},
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        path.write_text(json.dumps([good, "not a dict", 42]), encoding="utf-8")
+        store = AutonomousAlertStore(path)
+        assert len(store) == 1
+        assert store.alerts[0].ticker == "AAPL"

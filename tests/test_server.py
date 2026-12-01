@@ -6,6 +6,7 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 from qracer.alerts import Alert, AlertCondition
+from qracer.autonomous import AutonomousAlert, AutonomousAlertStore, Severity, TriggerType
 from qracer.notifications.telegram_poller import BotCommand
 from qracer.server import Server, _format_duration
 from qracer.tasks import Task, TaskActionType, TaskScheduleType, TaskStatus
@@ -528,6 +529,85 @@ class TestBotCommandHandlers:
             TaskActionType.ANALYZE, {"ticker": "AAPL"}, "every 1h"
         )
         assert "Scheduled task nn" in out
+
+
+class TestServerAutonomousPersistence:
+    """Verify that autonomous alerts are persisted via AutonomousAlertStore."""
+
+    async def test_alert_saved_to_store(self, tmp_path) -> None:
+        monitor = _make_monitor()
+        executor = _make_executor()
+        store = AutonomousAlertStore(tmp_path / "auto.json")
+        alert = AutonomousAlert(
+            ticker="AAPL",
+            trigger_type=TriggerType.PRICE_MOVE,
+            summary="AAPL moved up 5%",
+            severity=Severity.CRITICAL,
+        )
+        auto_monitor = MagicMock()
+        auto_monitor.should_check.return_value = True
+        auto_monitor.check = AsyncMock(return_value=[alert])
+
+        server = Server(
+            monitor,
+            executor,
+            autonomous_monitor=auto_monitor,
+            autonomous_alert_store=store,
+        )
+        await server._tick()
+
+        assert len(store) == 1
+        assert store.alerts[0].ticker == "AAPL"
+
+    async def test_no_store_still_notifies(self) -> None:
+        monitor = _make_monitor()
+        executor = _make_executor()
+        notifications = MagicMock()
+        notifications.channels = ["telegram"]
+        notifications.notify = AsyncMock(return_value={"telegram": True})
+        alert = AutonomousAlert(
+            ticker="TSLA",
+            trigger_type=TriggerType.BREAKING_NEWS,
+            summary="TSLA: Big news",
+            severity=Severity.WARNING,
+        )
+        auto_monitor = MagicMock()
+        auto_monitor.should_check.return_value = True
+        auto_monitor.check = AsyncMock(return_value=[alert])
+
+        server = Server(monitor, executor, notifications, autonomous_monitor=auto_monitor)
+        await server._tick()
+
+        notifications.notify.assert_called_once()
+
+    async def test_store_error_does_not_block_notification(self) -> None:
+        monitor = _make_monitor()
+        executor = _make_executor()
+        notifications = MagicMock()
+        notifications.channels = ["telegram"]
+        notifications.notify = AsyncMock(return_value={"telegram": True})
+        alert = AutonomousAlert(
+            ticker="AAPL",
+            trigger_type=TriggerType.PRICE_MOVE,
+            summary="AAPL moved up",
+            severity=Severity.INFO,
+        )
+        auto_monitor = MagicMock()
+        auto_monitor.should_check.return_value = True
+        auto_monitor.check = AsyncMock(return_value=[alert])
+
+        store = MagicMock()
+        store.save = MagicMock(side_effect=RuntimeError("disk full"))
+        server = Server(
+            monitor,
+            executor,
+            notifications,
+            autonomous_monitor=auto_monitor,
+            autonomous_alert_store=store,
+        )
+        await server._tick()
+
+        notifications.notify.assert_called_once()
 
 
 class TestFormatDuration:
