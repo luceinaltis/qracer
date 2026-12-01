@@ -507,11 +507,17 @@ def repl() -> None:
         click.echo(f"  ✓ Loaded {loaded_contexts} past session summaries from {summaries_dir}")
 
     from qracer.memory.fact_store import FactStore
+    from qracer.memory.long_term_memory import LongTermMemory
 
     fact_store = FactStore(_user_dir() / "fact_store.duckdb")
     open_theses = fact_store.get_open_theses()
     if open_theses:
         click.echo(f"  ✓ Loaded {len(open_theses)} open theses from fact store")
+
+    long_term_memory = LongTermMemory(_user_dir())
+    bootstrap_text = long_term_memory.load_bootstrap()
+    if bootstrap_text:
+        click.echo("  ✓ Loaded long-term memory (BOOTSTRAP.md)")
 
     reports_dir = _user_dir() / "reports"
     watchlist = Watchlist(_user_dir() / "watchlist.json")
@@ -538,6 +544,7 @@ def repl() -> None:
         summaries_dir=summaries_dir,
         fact_store=fact_store,
         context_path=_user_dir() / "context.json",
+        long_term_memory=long_term_memory,
     )
 
     task_executor = TaskExecutor(task_store, data_registry, llm_registry, engine=engine)
@@ -564,8 +571,86 @@ def repl() -> None:
             agent_store=agent_store,
             agent_provider=agent_provider,
             briefing_composer=briefing_composer,
+            long_term_memory=long_term_memory,
         )
     )
+
+
+# ---------------------------------------------------------------------------
+# qracer memory
+# ---------------------------------------------------------------------------
+
+
+@main.group("memory", invoke_without_command=True)
+@click.pass_context
+def memory_cmd(ctx: click.Context) -> None:
+    """Show or manage long-term cross-session memory (MEMORY.md).
+
+    Bare ``qracer memory`` prints the current memory. Use subcommands
+    to refresh or edit it.
+    """
+    if ctx.invoked_subcommand is not None:
+        return
+    from qracer.memory.long_term_memory import LongTermMemory
+
+    mem = LongTermMemory(_user_dir())
+    click.echo(mem.show())
+
+
+@memory_cmd.command("show")
+def memory_show() -> None:
+    """Display long-term memory contents."""
+    from qracer.memory.long_term_memory import LongTermMemory
+
+    mem = LongTermMemory(_user_dir())
+    click.echo(mem.show())
+
+
+@memory_cmd.command("refresh")
+def memory_refresh() -> None:
+    """Sync MEMORY.md from the current FactStore state."""
+    from qracer.memory.fact_store import FactStore
+    from qracer.memory.long_term_memory import LongTermMemory
+
+    mem = LongTermMemory(_user_dir())
+    fact_store = FactStore(_user_dir() / "fact_store.duckdb")
+    try:
+        doc = mem.refresh(fact_store)
+        n_theses = len(doc.active_theses)
+        click.echo(f"✓ Refreshed MEMORY.md ({n_theses} active theses)")
+        click.echo(f"  MEMORY.md:    {mem.memory_path}")
+        click.echo(f"  BOOTSTRAP.md: {mem.bootstrap_path}")
+    finally:
+        fact_store.close()
+
+
+@memory_cmd.command("edit")
+def memory_edit() -> None:
+    """Open MEMORY.md in $EDITOR for manual editing."""
+    import subprocess
+
+    from qracer.memory.long_term_memory import LongTermMemory
+
+    mem = LongTermMemory(_user_dir())
+    if not mem.memory_path.exists():
+        # Create a default file so the user has something to edit
+        mem.save(mem.load())
+        click.echo(f"Created {mem.memory_path}")
+
+    editor = os.environ.get("EDITOR", "vi")
+    try:
+        subprocess.run([editor, str(mem.memory_path)], check=True)
+        # Re-read and regenerate bootstrap after manual edit
+        doc = mem.load()
+        mem.save(doc)
+        mem._write_bootstrap(doc)
+        click.echo("✓ MEMORY.md updated, BOOTSTRAP.md regenerated.")
+    except FileNotFoundError:
+        click.echo(
+            f"Editor '{editor}' not found. Set $EDITOR or edit manually:\n  {mem.memory_path}"
+        )
+    except subprocess.CalledProcessError:
+        click.echo("Editor exited with an error.")
 
 
 # ---------------------------------------------------------------------------
