@@ -736,9 +736,7 @@ def serve(check_interval: int) -> None:
     autonomous_alert_store: AutonomousAlertStore | None = None
     if app_cfg.autonomous_enabled:
         watchlist = Watchlist(_user_dir() / "watchlist.json")
-        autonomous_alert_store = AutonomousAlertStore(
-            _user_dir() / "autonomous_alerts.json"
-        )
+        autonomous_alert_store = AutonomousAlertStore(_user_dir() / "autonomous_alerts.json")
         autonomous_monitor = AutonomousMonitor(
             watchlist,
             data_registry,

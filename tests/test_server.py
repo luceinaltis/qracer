@@ -575,9 +575,7 @@ class TestServerAutonomousPersistence:
         auto_monitor.should_check.return_value = True
         auto_monitor.check = AsyncMock(return_value=[alert])
 
-        server = Server(
-            monitor, executor, notifications, autonomous_monitor=auto_monitor
-        )
+        server = Server(monitor, executor, notifications, autonomous_monitor=auto_monitor)
         await server._tick()
 
         notifications.notify.assert_called_once()
