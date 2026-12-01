@@ -45,3 +45,36 @@ Today theses are only ever created and superseded — there is no outcome tracki
 (`update_thesis_status` is unused in production). A thesis lifecycle
 (hit/stopped/invalidated) and a hit-rate feedback loop are on the roadmap in
 [architecture.md](architecture.md).
+
+## Cross-session long-term memory (MEMORY.md / BOOTSTRAP.md)
+
+`LongTermMemory` (`memory/long_term_memory.py`) bridges the auto-generated session
+summaries and FactStore with a user-curated, persistent knowledge layer.
+
+### MEMORY.md
+
+Structured Markdown file at `~/.qracer/MEMORY.md` containing:
+
+- **Active Theses** — auto-synced from FactStore on each thesis save and on
+  `memory refresh`. Only open theses appear; superseded ones are dropped.
+- **Watchpoints** — manually curated notes (e.g. "TSLA: watching delivery numbers")
+  that survive across sessions and refreshes.
+- **Preferences** — user-defined key-value pairs (e.g. risk tolerance, preferred
+  sectors) that persist across sessions.
+
+### BOOTSTRAP.md
+
+Auto-generated from MEMORY.md, loaded at session start and injected into the
+conversation context so the LLM immediately knows the user's current investment
+stance. Regenerated whenever MEMORY.md is updated.
+
+### CLI commands
+
+- `qracer memory` / `qracer memory show` — display current memory
+- `qracer memory refresh` — sync from FactStore
+- `qracer memory edit` — open MEMORY.md in `$EDITOR`
+
+### REPL commands
+
+- `memory` / `memory show` — display current memory
+- `memory refresh` — sync from FactStore

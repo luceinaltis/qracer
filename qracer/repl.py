@@ -83,6 +83,8 @@ Available commands:
   alert TICKER change PERCENT     Set a % change alert
   alerts            Show all alerts
   remove-alert ID   Remove an alert by ID
+  memory            Show long-term memory (MEMORY.md)
+  memory refresh    Sync memory from FactStore
   help              Show this help
   quit              Exit
 
@@ -112,6 +114,7 @@ async def _repl_loop(
     agent_store: object | None = None,
     agent_provider: object | None = None,
     briefing_composer: object | None = None,
+    long_term_memory: object | None = None,
 ) -> None:
     """Run the interactive read-eval-print loop."""
     from qracer.alert_monitor import AlertMonitor
@@ -287,6 +290,15 @@ async def _repl_loop(
 
         if cmd.startswith(("cancel-task ", "/cancel-task ")):
             _handle_cancel_task(user_input, executor)
+            continue
+
+        # Memory commands
+        if cmd in ("memory", "/memory", "memory show", "/memory show"):
+            _handle_memory_show(long_term_memory)
+            continue
+
+        if cmd in ("memory refresh", "/memory refresh"):
+            _handle_memory_refresh(long_term_memory, fact_store)
             continue
 
         # Backtest command
@@ -667,6 +679,33 @@ def _split_action_schedule(text: str) -> tuple[dict, str]:
                 spec = spec[3:]
             return {"ticker": ticker}, spec
     return {}, text
+
+
+def _handle_memory_show(long_term_memory: object | None) -> None:
+    """Display long-term memory contents."""
+    from qracer.memory.long_term_memory import LongTermMemory
+
+    if not isinstance(long_term_memory, LongTermMemory):
+        click.echo("Long-term memory is not configured.\n")
+        return
+    click.echo(long_term_memory.show())
+    click.echo()
+
+
+def _handle_memory_refresh(long_term_memory: object | None, fact_store: object | None) -> None:
+    """Refresh MEMORY.md from FactStore."""
+    from qracer.memory.fact_store import FactStore
+    from qracer.memory.long_term_memory import LongTermMemory
+
+    if not isinstance(long_term_memory, LongTermMemory):
+        click.echo("Long-term memory is not configured.\n")
+        return
+    if not isinstance(fact_store, FactStore):
+        click.echo("FactStore is not available.\n")
+        return
+    doc = long_term_memory.refresh(fact_store)
+    n = len(doc.active_theses)
+    click.echo(f"✓ Refreshed long-term memory ({n} active theses)\n")
 
 
 def _handle_cancel_task(user_input: str, executor: object | None) -> None:

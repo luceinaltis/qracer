@@ -44,6 +44,7 @@ from qracer.data.registry import DataRegistry
 from qracer.llm.registry import LLMRegistry
 from qracer.memory.fact_store import FactStore
 from qracer.memory.finding_extractor import extract_findings
+from qracer.memory.long_term_memory import LongTermMemory
 from qracer.memory.memory_searcher import MemorySearcher
 from qracer.memory.session_compactor import SessionCompactor
 from qracer.memory.session_logger import SessionLogger, TurnRecord
@@ -82,6 +83,7 @@ class ConversationEngine:
         summaries_dir: Path | None = None,
         fact_store: FactStore | None = None,
         context_path: Path | None = None,
+        long_term_memory: LongTermMemory | None = None,
     ) -> None:
         self._llm = llm_registry
         self._data = data_registry
@@ -130,11 +132,23 @@ class ConversationEngine:
         self._compactor = SessionCompactor(llm_registry) if session_logger else None
         self._report_exporter = ReportExporter(report_dir) if report_dir else None
         self._context_path = context_path
+        self._long_term_memory = long_term_memory
+        self._bootstrap_context: str | None = self._load_bootstrap()
         self._persisted_context: ConversationContext = self._load_initial_context()
         self._context: ConversationContext = self._persisted_context
         self._turn_counter = 0
         self._last_response: EngineResponse | None = None
         self._config_version = 0
+
+    def _load_bootstrap(self) -> str | None:
+        """Load BOOTSTRAP.md content for context injection."""
+        if self._long_term_memory is None:
+            return None
+        try:
+            return self._long_term_memory.load_bootstrap()
+        except Exception:
+            logger.warning("Failed to load BOOTSTRAP.md", exc_info=True)
+            return None
 
     def _load_initial_context(self) -> ConversationContext:
         """Load, decay, and enrich the persisted context with open theses."""
@@ -275,6 +289,11 @@ class ConversationEngine:
 
     async def query(self, user_input: str) -> EngineResponse:
         """Process a user query through the full pipeline."""
+        # Inject bootstrap context on the first turn so the LLM knows the
+        # user's current investment stance from long-term memory.
+        if self._bootstrap_context and self._turn_counter == 0:
+            self._history.append({"role": "system", "content": self._bootstrap_context})
+
         self._history.append({"role": "user", "content": user_input})
         self._log_turn("user", user_input)
 
@@ -379,11 +398,19 @@ class ConversationEngine:
         """Extract and persist structured facts from analysis results."""
         if self._fact_store is None:
             return
+        thesis_saved = False
         if analysis.trade_thesis is not None:
             try:
                 self._fact_store.save_thesis(analysis.trade_thesis, self._session_id)
+                thesis_saved = True
             except Exception:
                 logger.warning("Failed to persist thesis to fact store", exc_info=True)
+
+        if thesis_saved and self._long_term_memory is not None:
+            try:
+                self._long_term_memory.refresh(self._fact_store)
+            except Exception:
+                logger.warning("Failed to refresh long-term memory", exc_info=True)
 
         # Extract and persist discrete findings from every successful tool
         # result.  Each tool-level failure is isolated so a bad payload for
