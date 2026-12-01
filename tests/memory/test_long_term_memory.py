@@ -262,9 +262,7 @@ class TestLongTermMemoryIO:
     def test_load_bootstrap_nonexistent(self, ltm: LongTermMemory) -> None:
         assert ltm.load_bootstrap() is None
 
-    def test_load_bootstrap_after_refresh(
-        self, ltm: LongTermMemory, fact_store: FactStore
-    ) -> None:
+    def test_load_bootstrap_after_refresh(self, ltm: LongTermMemory, fact_store: FactStore) -> None:
         fact_store.save_thesis(_make_thesis("AAPL"), session_id="s1")
         ltm.refresh(fact_store)
 
@@ -292,9 +290,7 @@ class TestLongTermMemoryIO:
 
 
 class TestFactStoreIntegration:
-    def test_refresh_syncs_theses(
-        self, ltm: LongTermMemory, fact_store: FactStore
-    ) -> None:
+    def test_refresh_syncs_theses(self, ltm: LongTermMemory, fact_store: FactStore) -> None:
         fact_store.save_thesis(_make_thesis("AAPL"), session_id="s1")
         fact_store.save_thesis(_make_thesis("MSFT", target_price=400.0), session_id="s1")
 
@@ -338,15 +334,11 @@ class TestFactStoreIntegration:
         assert len(doc.active_theses) == 1
         assert doc.active_theses[0].conviction == 9
 
-    def test_refresh_empty_fact_store(
-        self, ltm: LongTermMemory, fact_store: FactStore
-    ) -> None:
+    def test_refresh_empty_fact_store(self, ltm: LongTermMemory, fact_store: FactStore) -> None:
         doc = ltm.refresh(fact_store)
         assert doc.active_theses == []
 
-    def test_thesis_direction_detection(
-        self, ltm: LongTermMemory, fact_store: FactStore
-    ) -> None:
+    def test_thesis_direction_detection(self, ltm: LongTermMemory, fact_store: FactStore) -> None:
         """SHORT when target < entry_zone_high."""
         short_thesis = TradeThesis(
             ticker="TSLA",

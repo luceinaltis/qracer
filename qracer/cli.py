@@ -647,8 +647,7 @@ def memory_edit() -> None:
         click.echo("✓ MEMORY.md updated, BOOTSTRAP.md regenerated.")
     except FileNotFoundError:
         click.echo(
-            f"Editor '{editor}' not found. Set $EDITOR or edit manually:\n"
-            f"  {mem.memory_path}"
+            f"Editor '{editor}' not found. Set $EDITOR or edit manually:\n  {mem.memory_path}"
         )
     except subprocess.CalledProcessError:
         click.echo("Editor exited with an error.")

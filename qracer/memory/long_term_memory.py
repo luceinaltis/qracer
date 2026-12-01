@@ -317,7 +317,7 @@ def _render_memory(doc: MemoryDocument) -> str:
     # Frontmatter
     lines.append("---")
     lines.append(f"version: {_MEMORY_VERSION}")
-    lines.append(f"updated_at: \"{doc.updated_at.isoformat()}\"")
+    lines.append(f'updated_at: "{doc.updated_at.isoformat()}"')
     lines.append("---")
     lines.append("")
     lines.append("# Long-Term Memory")
