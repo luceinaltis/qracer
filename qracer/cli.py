@@ -7,8 +7,9 @@ import logging
 import os
 import shutil
 import sys
+from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import click
 
@@ -456,6 +457,34 @@ def _build_streaming_adapter(config: QracerConfig) -> StreamingProvider | None:
         return None
 
 
+def _build_telegram_query_handler(
+    llm_registry: Any,
+    data_registry: Any,
+    config: "QracerConfig",
+) -> Callable[[str], Awaitable[str]] | None:
+    """Build an async callback that routes a free-text query to ConversationEngine."""
+    try:
+        from qracer.conversation.engine import ConversationEngine
+    except ImportError:
+        return None
+
+    engine: ConversationEngine | None = None
+
+    async def _query(text: str) -> str:
+        nonlocal engine
+        if engine is None:
+            engine = ConversationEngine(
+                llm_registry,
+                data_registry,
+                config.portfolio,
+                language=config.app.language,
+            )
+        response = await engine.query(text)
+        return response.text
+
+    return _query
+
+
 @main.command()
 def repl() -> None:
     """Start interactive conversational session."""
@@ -719,16 +748,18 @@ def serve(check_interval: int) -> None:
     )
 
     config = load_config()
-    notifications = build_notification_registry(config.credentials)
-    telegram_poller = build_telegram_poller(config.credentials)
+    telegram_cfg = app_cfg.telegram
+    notifications = build_notification_registry(config.credentials, telegram_cfg)
+    telegram_poller = build_telegram_poller(config.credentials, telegram_cfg)
 
     # Autonomous market monitoring
     from qracer.autonomous import AutonomousMonitor
     from qracer.watchlist import Watchlist
 
+    watchlist = Watchlist(_user_dir() / "watchlist.json")
+
     autonomous_monitor: AutonomousMonitor | None = None
     if app_cfg.autonomous_enabled:
-        watchlist = Watchlist(_user_dir() / "watchlist.json")
         autonomous_monitor = AutonomousMonitor(
             watchlist,
             data_registry,
@@ -776,6 +807,20 @@ def serve(check_interval: int) -> None:
     # Real-time price streaming (WebSocket) — falls back to REST polling if unavailable.
     streaming_adapter = _build_streaming_adapter(config)
 
+    # Fact store for /thesis and /briefing commands.
+    from qracer.memory.fact_store import FactStore
+
+    fact_store: FactStore | None = None
+    db_path = _user_dir() / "facts.duckdb"
+    if db_path.exists():
+        try:
+            fact_store = FactStore(db_path)
+        except Exception:
+            logger.debug("Failed to open fact store", exc_info=True)
+
+    # Conversational query handler — routes free-text Telegram messages to the engine.
+    query_handler = _build_telegram_query_handler(llm_registry, data_registry, config)
+
     server = Server(
         alert_monitor,
         task_executor,
@@ -786,6 +831,10 @@ def serve(check_interval: int) -> None:
         telegram_poller=telegram_poller,
         streaming_adapter=streaming_adapter,
         tick_interval=1.0,
+        watchlist=watchlist,
+        fact_store=fact_store,
+        query_handler=query_handler,
+        rate_limit_per_minute=telegram_cfg.rate_limit_per_minute,
     )
 
     def _handle_signal(signum: int, _frame: object) -> None:
@@ -805,7 +854,8 @@ def serve(check_interval: int) -> None:
             f" cooldown={app_cfg.alert_cooldown_minutes}m"
         )
     if telegram_poller is not None:
-        click.echo("  Telegram bot: receiving commands (try /help in chat)")
+        chat_ids = telegram_poller.allowed_chat_ids
+        click.echo(f"  Telegram bot: receiving commands + queries ({len(chat_ids)} chat(s))")
     if agent_monitor is not None:
         scheduled = sum(
             1 for a in agent_store.agents if a.enabled and a.trigger_type.value != "manual"

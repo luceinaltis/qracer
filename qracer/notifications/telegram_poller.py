@@ -65,6 +65,15 @@ class BotCommand:
         return cls(action=action, args=parts[1:], raw_text=text)
 
 
+@dataclass(frozen=True)
+class IncomingMessage:
+    """A raw incoming Telegram message (command or free-text query)."""
+
+    chat_id: str
+    text: str
+    command: BotCommand | None
+
+
 class TelegramBotPoller:
     """Receive bot commands from Telegram via the ``getUpdates`` long-poll API.
 
@@ -85,17 +94,24 @@ class TelegramBotPoller:
     def __init__(
         self,
         bot_token: str,
-        chat_id: str,
+        chat_id: str | None = None,
         *,
+        allowed_chat_ids: list[str] | None = None,
         timeout: int = 30,
         message_char_limit: int = _DEFAULT_MESSAGE_CHAR_LIMIT,
     ) -> None:
         if not bot_token:
             raise ValueError("TELEGRAM_BOT_TOKEN is required but was empty")
-        if not chat_id:
+        ids: set[str] = set()
+        if chat_id:
+            ids.add(str(chat_id))
+        if allowed_chat_ids:
+            ids.update(str(c) for c in allowed_chat_ids if c)
+        if not ids:
             raise ValueError("TELEGRAM_CHAT_ID is required but was empty")
         self._bot_token = bot_token
-        self._chat_id = str(chat_id)
+        self._allowed_chat_ids = ids
+        self._chat_id = str(chat_id) if chat_id else next(iter(ids))
         self._timeout = max(0, int(timeout))
         self._message_char_limit = message_char_limit
         self._offset: int | None = None
@@ -107,8 +123,12 @@ class TelegramBotPoller:
 
     @property
     def chat_id(self) -> str:
-        """The authorised chat ID this poller filters by."""
+        """The primary chat ID (first configured)."""
         return self._chat_id
+
+    @property
+    def allowed_chat_ids(self) -> set[str]:
+        return set(self._allowed_chat_ids)
 
     async def poll(self) -> list[BotCommand]:
         """Long-poll Telegram for new commands.
@@ -121,9 +141,14 @@ class TelegramBotPoller:
         Network and API errors are logged and converted to an empty list
         — the caller is expected to retry on the next tick.
         """
-        return await asyncio.to_thread(self._poll_sync)
+        messages = await self.poll_messages()
+        return [m.command for m in messages if m.command is not None]
 
-    def _poll_sync(self) -> list[BotCommand]:
+    async def poll_messages(self) -> list[IncomingMessage]:
+        """Long-poll Telegram for all incoming messages (commands and free text)."""
+        return await asyncio.to_thread(self._poll_messages_sync)
+
+    def _poll_messages_sync(self) -> list[IncomingMessage]:
         url = f"{_TELEGRAM_API}/bot{self._bot_token}/getUpdates"
         params: dict[str, Any] = {
             "timeout": self._timeout,
@@ -156,7 +181,7 @@ class TelegramBotPoller:
             )
             return []
 
-        commands: list[BotCommand] = []
+        messages: list[IncomingMessage] = []
         max_update_id = -1
         for update in payload.get("result", []):
             update_id = update.get("update_id")
@@ -168,7 +193,8 @@ class TelegramBotPoller:
                 continue
 
             chat = message.get("chat") or {}
-            if str(chat.get("id")) != self._chat_id:
+            msg_chat_id = str(chat.get("id"))
+            if msg_chat_id not in self._allowed_chat_ids:
                 logger.debug("Ignoring message from unauthorised chat %s", chat.get("id"))
                 continue
 
@@ -177,30 +203,29 @@ class TelegramBotPoller:
                 continue
 
             cmd = BotCommand.parse(text)
-            if cmd is not None:
-                commands.append(cmd)
+            messages.append(IncomingMessage(chat_id=msg_chat_id, text=text, command=cmd))
 
         if max_update_id >= 0:
             self._offset = max_update_id + 1
 
-        return commands
+        return messages
 
-    async def send_reply(self, text: str) -> bool:
-        """Send a plain-text reply to the authorised chat.
+    async def send_reply(self, text: str, *, chat_id: str | None = None) -> bool:
+        """Send a plain-text reply to a chat.
 
         Long replies are truncated to ``message_char_limit`` characters
         with a trailing ``"..."``. Returns ``True`` on HTTP 200.
         """
-        return await asyncio.to_thread(self._send_reply_sync, text)
+        return await asyncio.to_thread(self._send_reply_sync, text, chat_id or self._chat_id)
 
-    def _send_reply_sync(self, text: str) -> bool:
+    def _send_reply_sync(self, text: str, chat_id: str) -> bool:
         if not text:
             return False
         if len(text) > self._message_char_limit:
             text = text[: self._message_char_limit - 3] + "..."
 
         url = f"{_TELEGRAM_API}/bot{self._bot_token}/sendMessage"
-        payload = {"chat_id": self._chat_id, "text": text}
+        payload = {"chat_id": chat_id, "text": text}
         data = json.dumps(payload).encode()
         req = urllib.request.Request(
             url,

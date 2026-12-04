@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 
+from qracer.config.models import TelegramConfig
 from qracer.notifications.registry import NotificationRegistry
 from qracer.notifications.telegram_adapter import TelegramAdapter
 from qracer.notifications.telegram_poller import TelegramBotPoller
@@ -20,8 +21,30 @@ from qracer.notifications.telegram_poller import TelegramBotPoller
 logger = logging.getLogger(__name__)
 
 
+def _resolve_bot_token(
+    telegram_config: TelegramConfig | None,
+    credentials: dict[str, str],
+) -> str:
+    """Resolve the bot token from config or credentials, config wins."""
+    if telegram_config and telegram_config.bot_token:
+        return telegram_config.bot_token
+    return credentials.get("TELEGRAM_BOT_TOKEN", "")
+
+
+def _resolve_chat_ids(
+    telegram_config: TelegramConfig | None,
+    credentials: dict[str, str],
+) -> list[str]:
+    """Resolve allowed chat IDs from config or credentials."""
+    if telegram_config and telegram_config.allowed_chat_ids:
+        return telegram_config.allowed_chat_ids
+    chat_id = credentials.get("TELEGRAM_CHAT_ID", "")
+    return [chat_id] if chat_id else []
+
+
 def build_notification_registry(
     credentials: dict[str, str],
+    telegram_config: TelegramConfig | None = None,
 ) -> NotificationRegistry:
     """Create a :class:`NotificationRegistry` with channels enabled by credentials.
 
@@ -30,11 +53,11 @@ def build_notification_registry(
     """
     registry = NotificationRegistry()
 
-    bot_token = credentials.get("TELEGRAM_BOT_TOKEN", "")
-    chat_id = credentials.get("TELEGRAM_CHAT_ID", "")
+    bot_token = _resolve_bot_token(telegram_config, credentials)
+    chat_ids = _resolve_chat_ids(telegram_config, credentials)
 
-    if bot_token and chat_id:
-        adapter = TelegramAdapter(bot_token=bot_token, chat_id=chat_id)
+    if bot_token and chat_ids:
+        adapter = TelegramAdapter(bot_token=bot_token, chat_id=chat_ids[0])
         registry.register("telegram", adapter)
         logger.info("Telegram notification channel registered")
     else:
@@ -48,6 +71,7 @@ def build_notification_registry(
 
 def build_telegram_poller(
     credentials: dict[str, str],
+    telegram_config: TelegramConfig | None = None,
     *,
     timeout: int = 1,
 ) -> TelegramBotPoller | None:
@@ -60,10 +84,15 @@ def build_telegram_poller(
     with the 1-second :class:`~qracer.server.Server` tick; standalone
     callers can pass a larger value (e.g. 30) for true long-polling.
     """
-    bot_token = credentials.get("TELEGRAM_BOT_TOKEN", "")
-    chat_id = credentials.get("TELEGRAM_CHAT_ID", "")
-    if not bot_token or not chat_id:
+    bot_token = _resolve_bot_token(telegram_config, credentials)
+    chat_ids = _resolve_chat_ids(telegram_config, credentials)
+    if not bot_token or not chat_ids:
         return None
-    poller = TelegramBotPoller(bot_token=bot_token, chat_id=chat_id, timeout=timeout)
+    poller = TelegramBotPoller(
+        bot_token=bot_token,
+        chat_id=chat_ids[0],
+        allowed_chat_ids=chat_ids,
+        timeout=timeout,
+    )
     logger.info("Telegram bot command poller initialised")
     return poller
