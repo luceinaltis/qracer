@@ -3,10 +3,7 @@ and conversational query routing."""
 
 from __future__ import annotations
 
-from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
-
-import pytest
 
 from qracer.alerts import Alert, AlertCondition, AlertStore
 from qracer.notifications.bot_commands import BotCommandHandler

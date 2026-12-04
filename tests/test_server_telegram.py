@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock
 
-import pytest
-
 from qracer.notifications.telegram_poller import BotCommand, IncomingMessage
 from qracer.server import Server
 

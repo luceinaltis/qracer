@@ -9,7 +9,6 @@ from unittest.mock import patch
 import pytest
 
 from qracer.notifications.telegram_poller import (
-    BotCommand,
     IncomingMessage,
     TelegramBotPoller,
 )
