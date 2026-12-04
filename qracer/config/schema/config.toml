@@ -26,3 +26,11 @@ enabled = false               # push a daily briefing on the schedule below
 schedule = "0 8 * * 1-5"      # cron; weekday 08:00. Sent once per occurrence.
 # timezone = "America/New_York"  # IANA tz; omit for local time
 top_n = 5                     # number of prioritized items
+
+# Telegram bot integration: receive alerts, ask questions, get briefings.
+# Requires TELEGRAM_BOT_TOKEN in credentials.env (or bot_token below).
+[telegram]
+enabled = false               # enable Telegram bot integration
+# bot_token = ""              # bot token from @BotFather (prefer credentials.env)
+# allowed_chat_ids = []       # restrict to these chat IDs; empty = use TELEGRAM_CHAT_ID
+rate_limit_per_minute = 20    # max outbound messages per minute per chat

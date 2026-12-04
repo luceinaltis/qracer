@@ -6,7 +6,7 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 from qracer.alerts import Alert, AlertCondition
-from qracer.notifications.telegram_poller import BotCommand
+from qracer.notifications.telegram_poller import BotCommand, IncomingMessage
 from qracer.server import Server, _format_duration
 from qracer.tasks import Task, TaskActionType, TaskScheduleType, TaskStatus
 
@@ -28,7 +28,10 @@ def _make_executor(results=None):
 def _make_poller():
     poller = MagicMock()
     poller.poll = AsyncMock(return_value=[])
+    poller.poll_messages = AsyncMock(return_value=[])
     poller.send_reply = AsyncMock(return_value=True)
+    poller.chat_id = "999"
+    poller.allowed_chat_ids = {"999"}
     return poller
 
 
@@ -305,7 +308,7 @@ class TestServerTelegramPoller:
 
         await server._tick()
 
-        poller.poll.assert_awaited_once()
+        poller.poll_messages.assert_awaited_once()
 
     async def test_tick_skips_telegram_when_not_configured(self) -> None:
         monitor = _make_monitor()
@@ -319,8 +322,14 @@ class TestServerTelegramPoller:
         monitor.store.get_active.return_value = []
         executor = _make_executor()
         poller = _make_poller()
-        poller.poll = AsyncMock(
-            return_value=[BotCommand(action="alerts", args=[], raw_text="/alerts")]
+        poller.poll_messages = AsyncMock(
+            return_value=[
+                IncomingMessage(
+                    chat_id="999",
+                    text="/alerts",
+                    command=BotCommand(action="alerts", args=[], raw_text="/alerts"),
+                )
+            ]
         )
         server = Server(monitor, executor, telegram_poller=poller)
 
@@ -333,7 +342,7 @@ class TestServerTelegramPoller:
         monitor = _make_monitor()
         executor = _make_executor()
         poller = _make_poller()
-        poller.poll = AsyncMock(side_effect=RuntimeError("boom"))
+        poller.poll_messages = AsyncMock(side_effect=RuntimeError("boom"))
         server = Server(monitor, executor, telegram_poller=poller)
 
         await server._tick()  # Should not raise
@@ -345,8 +354,14 @@ class TestServerTelegramPoller:
         monitor.store.get_active.side_effect = RuntimeError("db down")
         executor = _make_executor()
         poller = _make_poller()
-        poller.poll = AsyncMock(
-            return_value=[BotCommand(action="alerts", args=[], raw_text="/alerts")]
+        poller.poll_messages = AsyncMock(
+            return_value=[
+                IncomingMessage(
+                    chat_id="999",
+                    text="/alerts",
+                    command=BotCommand(action="alerts", args=[], raw_text="/alerts"),
+                )
+            ]
         )
         server = Server(monitor, executor, telegram_poller=poller)
 

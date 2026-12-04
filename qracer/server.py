@@ -17,11 +17,14 @@ from qracer.alert_monitor import AlertMonitor
 from qracer.autonomous import AutonomousMonitor
 from qracer.briefing import BriefingScheduler
 from qracer.data.providers import StreamingProvider
+from qracer.memory.fact_store import FactStore
 from qracer.notifications.bot_commands import BotCommandHandler
 from qracer.notifications.providers import Notification, NotificationCategory
+from qracer.notifications.rate_limiter import RateLimiter
 from qracer.notifications.registry import NotificationRegistry
-from qracer.notifications.telegram_poller import BotCommand, TelegramBotPoller
+from qracer.notifications.telegram_poller import BotCommand, IncomingMessage, TelegramBotPoller
 from qracer.task_executor import TaskExecutor
+from qracer.watchlist import Watchlist
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +54,10 @@ class Server:
         telegram_poller: TelegramBotPoller | None = None,
         streaming_adapter: StreamingProvider | None = None,
         tick_interval: float = 1.0,
+        watchlist: Watchlist | None = None,
+        fact_store: FactStore | None = None,
+        query_handler: Callable[[str], Awaitable[str]] | None = None,
+        rate_limit_per_minute: int = 20,
     ) -> None:
         self._alert_monitor = alert_monitor
         self._task_executor = task_executor
@@ -63,6 +70,7 @@ class Server:
         self._tick_interval = tick_interval
         self._shutdown_event = asyncio.Event()
         self._started_at: float | None = None
+        self._rate_limiter = RateLimiter(max_per_minute=rate_limit_per_minute)
 
         # Each monitor paired with the coroutine handling one round of its results.
         # Adding a monitor means one entry here — the tick loop stays untouched.
@@ -78,7 +86,14 @@ class Server:
             self._monitors.append((briefing_scheduler, self._handle_briefing_result))
 
         # Inbound Telegram bot commands are a separate concern from the tick loop.
-        self._bot = BotCommandHandler(alert_monitor.store, task_executor.store, self._status_text)
+        self._bot = BotCommandHandler(
+            alert_monitor.store,
+            task_executor.store,
+            self._status_text,
+            watchlist=watchlist,
+            fact_store=fact_store,
+            query_handler=query_handler,
+        )
 
     async def run(self) -> None:
         """Main loop — runs until shutdown() is called."""
@@ -169,12 +184,12 @@ class Server:
 
         if self._telegram_poller is not None:
             try:
-                commands = await self._telegram_poller.poll()
+                messages = await self._telegram_poller.poll_messages()
             except Exception:
                 logger.debug("Telegram poll failed", exc_info=True)
-                commands = []
-            for command in commands:
-                await self._handle_bot_command(command)
+                messages = []
+            for msg in messages:
+                await self._handle_incoming_message(msg)
 
     # -- per-monitor result handlers ------------------------------------
 
@@ -215,15 +230,36 @@ class Server:
         if sent:
             logger.info("Daily briefing pushed")
 
-    async def _handle_bot_command(self, command: BotCommand) -> None:
+    async def _handle_incoming_message(self, msg: IncomingMessage) -> None:
+        """Dispatch an incoming message — command or conversational query."""
+        if msg.command is not None:
+            await self._handle_bot_command(msg.command, chat_id=msg.chat_id)
+        else:
+            await self._handle_query(msg.text, chat_id=msg.chat_id)
+
+    async def _handle_bot_command(self, command: BotCommand, *, chat_id: str | None = None) -> None:
         """Dispatch an incoming bot command and reply with the result."""
         try:
             reply = self._dispatch_bot_command(command)
         except Exception as exc:
             logger.exception("Bot command handler failed: /%s", command.action)
             reply = f"Error handling /{command.action}: {exc}"
-        if reply and self._telegram_poller is not None:
-            await self._telegram_poller.send_reply(reply)
+        await self._send_telegram_reply(reply, chat_id=chat_id)
+
+    async def _handle_query(self, text: str, *, chat_id: str | None = None) -> None:
+        """Route a free-text message to the conversation engine."""
+        reply = await self._bot.handle_query(text)
+        await self._send_telegram_reply(reply, chat_id=chat_id)
+
+    async def _send_telegram_reply(self, reply: str, *, chat_id: str | None = None) -> None:
+        """Send a reply via the Telegram poller, respecting rate limits."""
+        if not reply or self._telegram_poller is None:
+            return
+        target_chat = chat_id or self._telegram_poller.chat_id
+        if not self._rate_limiter.allow(target_chat):
+            logger.warning("Rate limit exceeded for chat %s, dropping reply", target_chat)
+            return
+        await self._telegram_poller.send_reply(reply, chat_id=target_chat)
 
     def _dispatch_bot_command(self, command: BotCommand) -> str:
         """Route a bot command to a reply (delegates to the BotCommandHandler)."""

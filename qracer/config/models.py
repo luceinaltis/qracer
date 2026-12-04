@@ -17,6 +17,15 @@ class BriefingConfig(BaseModel):
     top_n: int = 5  # how many prioritized items to surface
 
 
+class TelegramConfig(BaseModel):
+    """config.toml [telegram] — Telegram bot integration for alerts and queries."""
+
+    enabled: bool = False
+    bot_token: str = ""
+    allowed_chat_ids: list[str] = Field(default_factory=list)
+    rate_limit_per_minute: int = 20
+
+
 class AppConfig(BaseModel):
     """config.toml — global application settings."""
 
@@ -40,6 +49,9 @@ class AppConfig(BaseModel):
 
     # Daily briefing ([briefing] table)
     briefing: BriefingConfig = Field(default_factory=BriefingConfig)
+
+    # Telegram bot integration ([telegram] table)
+    telegram: TelegramConfig = Field(default_factory=TelegramConfig)
 
 
 class ProviderConfig(BaseModel):
