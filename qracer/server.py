@@ -237,9 +237,7 @@ class Server:
         else:
             await self._handle_query(msg.text, chat_id=msg.chat_id)
 
-    async def _handle_bot_command(
-        self, command: BotCommand, *, chat_id: str | None = None
-    ) -> None:
+    async def _handle_bot_command(self, command: BotCommand, *, chat_id: str | None = None) -> None:
         """Dispatch an incoming bot command and reply with the result."""
         try:
             reply = self._dispatch_bot_command(command)
